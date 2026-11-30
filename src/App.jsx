@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import WorkoutCard from './WorkoutCard';
 import RewardModal from './RewardModal';
 import AuthBox, { LoginScreen } from './AuthBox';
+import { loadUserData, saveUserData } from './supabaseSync';
 import './App.css';
 
 const SESIJA_KEY = 'dnevnik_aktivni_korisnik_v1';
@@ -23,11 +24,11 @@ function App() {
 
   const [stanje, setStanje] = useState(() => {
     const sacuvanKorisnik = localStorage.getItem(SESIJA_KEY);
-    if (!sacuvanKorisnik) return kreirajPocetnePodatke('korisnik');
+    if (!sacuvanKorisnik) return kreirajPocetnePodatke();
     const sacuvano = localStorage.getItem(storageKeyZaKorisnika(sacuvanKorisnik));
     return sacuvano
       ? JSON.parse(sacuvano)
-      : kreirajPocetnePodatke(sacuvanKorisnik);
+      : kreirajPocetnePodatke();
   });
 
   const [izabraniDatum, setIzabraniDatum] = useState(danasISO);
@@ -49,13 +50,71 @@ function App() {
 
   const [aktivnaNagrada, setAktivnaNagrada] = useState(null);
 
+  // Sprječava da se pri promjeni korisnika odmah upiše staro stanje u bazu prije učitavanja
+  const spremanZaCloudUpisRef = useRef(false);
+
+  // 1. Učitavanje podataka iz Supabasea kada se prijavi / promijeni korisnik
   useEffect(() => {
-    if (korisnik) {
-      localStorage.setItem(SESIJA_KEY, korisnik);
-      localStorage.setItem(
-        storageKeyZaKorisnika(korisnik),
-        JSON.stringify(stanje)
-      );
+    if (!korisnik) {
+      spremanZaCloudUpisRef.current = false;
+      return;
+    }
+
+    spremanZaCloudUpisRef.current = false;
+    let aktivan = true;
+
+    const sacuvanoLokalno = localStorage.getItem(storageKeyZaKorisnika(korisnik));
+    const lokalnoStanje = sacuvanoLokalno
+      ? JSON.parse(sacuvanoLokalno)
+      : kreirajPocetnePodatke();
+    setStanje(lokalnoStanje);
+
+    (async () => {
+      const cloudPodaci = await loadUserData(korisnik);
+      if (!aktivan) return;
+
+      if (cloudPodaci && typeof cloudPodaci === 'object') {
+        const normalizovano = {
+          treninzi: Array.isArray(cloudPodaci.treninzi)
+            ? cloudPodaci.treninzi
+            : [],
+          ciljevi: Array.isArray(cloudPodaci.ciljevi)
+            ? cloudPodaci.ciljevi
+            : [],
+        };
+        setStanje(normalizovano);
+        localStorage.setItem(
+          storageKeyZaKorisnika(korisnik),
+          JSON.stringify(normalizovano)
+        );
+      } else if (
+        lokalnoStanje.treninzi.length > 0 ||
+        lokalnoStanje.ciljevi.length > 0
+      ) {
+        // Ako u bazi još nema reda za ovog korisnika, prebaci postojeće lokalne podatke
+        await saveUserData(korisnik, lokalnoStanje);
+      }
+
+      spremanZaCloudUpisRef.current = true;
+    })();
+
+    return () => {
+      aktivan = false;
+    };
+  }, [korisnik]);
+
+  // 2. Čuvanje u localStorage i Supabase pri promjeni korisnika ili stanja
+  useEffect(() => {
+    if (!korisnik) return;
+
+    localStorage.setItem(SESIJA_KEY, korisnik);
+    localStorage.setItem(
+      storageKeyZaKorisnika(korisnik),
+      JSON.stringify(stanje)
+    );
+
+    if (spremanZaCloudUpisRef.current) {
+      saveUserData(korisnik, stanje);
     }
   }, [korisnik, stanje]);
 
@@ -67,14 +126,16 @@ function App() {
     const postojeciPodaci = localStorage.getItem(storageKeyZaKorisnika(cistEmail));
     const ucitanoStanje = postojeciPodaci
       ? JSON.parse(postojeciPodaci)
-      : kreirajPocetnePodatke(cistEmail);
+      : kreirajPocetnePodatke();
 
+    spremanZaCloudUpisRef.current = false;
     setKorisnik(cistEmail);
     setStanje(ucitanoStanje);
     setEmailUnos('');
   };
 
   const handleLogout = () => {
+    spremanZaCloudUpisRef.current = false;
     localStorage.removeItem(SESIJA_KEY);
     setKorisnik('');
     setAktivnaNagrada(null);
