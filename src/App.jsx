@@ -45,8 +45,17 @@ function App() {
   const [detalji, setDetalji] = useState('');
 
   const [noviCiljNaziv, setNoviCiljNaziv] = useState('');
-  const [noviCiljBroj, setNoviCiljBroj] = useState(4);
+  const [noviCiljBroj, setNoviCiljBroj] = useState(10);
   const [noviCiljNagrada, setNoviCiljNagrada] = useState('');
+  const [dnevniDodaci, setDnevniDodaci] = useState({});
+
+  const [uredjivanjeCiljId, setUredjivanjeCiljId] = useState(null);
+  const [uredjeniCilj, setUredjeniCilj] = useState({
+    naziv: '',
+    ciljaniBroj: 1,
+    nagradaNaziv: '',
+    trenutno: 0,
+  });
 
   const [aktivnaNagrada, setAktivnaNagrada] = useState(null);
 
@@ -79,7 +88,10 @@ function App() {
             ? cloudPodaci.treninzi
             : [],
           ciljevi: Array.isArray(cloudPodaci.ciljevi)
-            ? cloudPodaci.ciljevi
+            ? cloudPodaci.ciljevi.map((c) => ({
+                ...c,
+                trenutno: typeof c.trenutno === 'number' ? c.trenutno : 0,
+              }))
             : [],
         };
         setStanje(normalizovano);
@@ -91,7 +103,6 @@ function App() {
         lokalnoStanje.treninzi.length > 0 ||
         lokalnoStanje.ciljevi.length > 0
       ) {
-        // Ako u bazi još nema reda za ovog korisnika, prebaci postojeće lokalne podatke
         await saveUserData(korisnik, lokalnoStanje);
       }
 
@@ -139,53 +150,10 @@ function App() {
     localStorage.removeItem(SESIJA_KEY);
     setKorisnik('');
     setAktivnaNagrada(null);
+    setUredjivanjeCiljId(null);
   };
 
   const ukupnoUradjeno = stanje.treninzi.filter((t) => t.uradjeno).length;
-  const uradjeniKardio = stanje.treninzi.filter(
-    (t) => t.uradjeno && t.kategorija === 'Kardio'
-  ).length;
-
-  const izracunajTrenutnoZaCilj = (cilj) => {
-    if (cilj.naziv.toLowerCase().includes('kardio')) {
-      return uradjeniKardio;
-    }
-    return ukupnoUradjeno;
-  };
-
-  const provjeriNoveNagrade = (azuriraniTreninzi, trenutniCiljevi) => {
-    const ukUradjeno = azuriraniTreninzi.filter((t) => t.uradjeno).length;
-    const ukKardio = azuriraniTreninzi.filter(
-      (t) => t.uradjeno && t.kategorija === 'Kardio'
-    ).length;
-
-    let prikazanaNagrada = null;
-    const datumSad = new Date().toLocaleDateString('bs-BA');
-
-    const noviCiljevi = trenutniCiljevi.map((cilj) => {
-      const tren = cilj.naziv.toLowerCase().includes('kardio')
-        ? ukKardio
-        : ukUradjeno;
-
-      if (tren >= cilj.ciljaniBroj && !cilj.otkljucanoDatum) {
-        if (!prikazanaNagrada) {
-          prikazanaNagrada = {
-            ...cilj.nagrada,
-            ciljNaziv: cilj.naziv,
-            datumOtkljucavanja: datumSad,
-          };
-        }
-        return { ...cilj, otkljucanoDatum: datumSad };
-      }
-      return cilj;
-    });
-
-    if (prikazanaNagrada) {
-      setAktivnaNagrada(prikazanaNagrada);
-    }
-
-    return noviCiljevi;
-  };
 
   const dodajTrening = (e) => {
     e.preventDefault();
@@ -225,19 +193,12 @@ function App() {
   };
 
   const toggleUradjeno = (id) => {
-    setStanje((prev) => {
-      const azuriraniTreninzi = prev.treninzi.map((t) =>
+    setStanje((prev) => ({
+      ...prev,
+      treninzi: prev.treninzi.map((t) =>
         t.id === id ? { ...t, uradjeno: !t.uradjeno } : t
-      );
-      const azuriraniCiljevi = provjeriNoveNagrade(
-        azuriraniTreninzi,
-        prev.ciljevi
-      );
-      return {
-        treninzi: azuriraniTreninzi,
-        ciljevi: azuriraniCiljevi,
-      };
-    });
+      ),
+    }));
   };
 
   const obrisiTrening = (id) => {
@@ -249,7 +210,7 @@ function App() {
 
   const dodajCilj = (e) => {
     e.preventDefault();
-    if (!noviCiljNaziv.trim() || Number(noviCiljBroj) < 1) return;
+    if (!noviCiljNaziv.trim() || Number(noviCiljBroj) <= 0) return;
 
     const cistNaziv = noviCiljNaziv.trim();
     const naslovNagrade = noviCiljNagrada.trim() || `Nagrada: ${cistNaziv}`;
@@ -258,6 +219,7 @@ function App() {
       id: Date.now(),
       naziv: cistNaziv,
       ciljaniBroj: Number(noviCiljBroj),
+      trenutno: 0,
       nagrada: {
         ikona: '🏅',
         naslov: naslovNagrade,
@@ -273,8 +235,129 @@ function App() {
     }));
 
     setNoviCiljNaziv('');
-    setNoviCiljBroj(4);
+    setNoviCiljBroj(10);
     setNoviCiljNagrada('');
+  };
+
+  const uvecaNapredakCilja = (ciljId, kolicina = 1) => {
+    const dodaj = Number(kolicina);
+    if (!dodaj || dodaj <= 0) return;
+
+    let prikazanaNagrada = null;
+    const datumSad = new Date().toLocaleDateString('bs-BA');
+
+    setStanje((prev) => ({
+      ...prev,
+      ciljevi: prev.ciljevi.map((cilj) => {
+        if (cilj.id !== ciljId) return cilj;
+
+        const staroTrenutno = typeof cilj.trenutno === 'number' ? cilj.trenutno : 0;
+        const novoTrenutno = Math.min(cilj.ciljaniBroj, staroTrenutno + dodaj);
+        const tekOstvareno =
+          novoTrenutno >= cilj.ciljaniBroj && !cilj.otkljucanoDatum;
+
+        if (tekOstvareno && !prikazanaNagrada) {
+          prikazanaNagrada = {
+            ...cilj.nagrada,
+            ciljNaziv: cilj.naziv,
+            datumOtkljucavanja: datumSad,
+          };
+        }
+
+        return {
+          ...cilj,
+          trenutno: novoTrenutno,
+          otkljucanoDatum:
+            novoTrenutno >= cilj.ciljaniBroj
+              ? cilj.otkljucanoDatum || datumSad
+              : null,
+        };
+      }),
+    }));
+
+    if (prikazanaNagrada) {
+      setAktivnaNagrada(prikazanaNagrada);
+    }
+
+    setDnevniDodaci((prev) => ({ ...prev, [ciljId]: '' }));
+  };
+
+  const pokreniUredjivanjeCilja = (cilj) => {
+    setUredjivanjeCiljId(cilj.id);
+    setUredjeniCilj({
+      naziv: cilj.naziv,
+      ciljaniBroj: cilj.ciljaniBroj,
+      nagradaNaziv: cilj.nagrada?.naslov || '',
+      trenutno: typeof cilj.trenutno === 'number' ? cilj.trenutno : 0,
+    });
+  };
+
+  const sacuvajUredjeniCilj = (ciljId) => {
+    const cistNaziv = uredjeniCilj.naziv.trim();
+    const novaMeta = Number(uredjeniCilj.ciljaniBroj);
+    if (!cistNaziv || novaMeta <= 0) return;
+
+    const novoTrenutno = Math.max(
+      0,
+      Math.min(novaMeta, Number(uredjeniCilj.trenutno) || 0)
+    );
+    const cistaNagrada =
+      uredjeniCilj.nagradaNaziv.trim() || `Nagrada: ${cistNaziv}`;
+    const datumSad = new Date().toLocaleDateString('bs-BA');
+    let prikazanaNagrada = null;
+
+    setStanje((prev) => ({
+      ...prev,
+      ciljevi: prev.ciljevi.map((cilj) => {
+        if (cilj.id !== ciljId) return cilj;
+
+        const ispunjenSada = novoTrenutno >= novaMeta;
+        if (ispunjenSada && !cilj.otkljucanoDatum && !prikazanaNagrada) {
+          prikazanaNagrada = {
+            ...cilj.nagrada,
+            naslov: cistaNagrada,
+            ciljNaziv: cistNaziv,
+            datumOtkljucavanja: datumSad,
+          };
+        }
+
+        return {
+          ...cilj,
+          naziv: cistNaziv,
+          ciljaniBroj: novaMeta,
+          trenutno: novoTrenutno,
+          otkljucanoDatum: ispunjenSada
+            ? cilj.otkljucanoDatum || datumSad
+            : null,
+          nagrada: {
+            ...cilj.nagrada,
+            naslov: cistaNagrada,
+            prilogNaziv: `Nagrada_${cistNaziv
+              .slice(0, 18)
+              .replace(/\s+/g, '_')}.badge`,
+          },
+        };
+      }),
+    }));
+
+    if (prikazanaNagrada) {
+      setAktivnaNagrada(prikazanaNagrada);
+    }
+    setUredjivanjeCiljId(null);
+  };
+
+  const otkaziUredjivanjeCilja = () => {
+    setUredjivanjeCiljId(null);
+  };
+
+  const obrisiCilj = (ciljId) => {
+    if (uredjivanjeCiljId === ciljId) {
+      setUredjivanjeCiljId(null);
+    }
+    setStanje((prev) => ({
+      ...prev,
+      ciljevi: prev.ciljevi.filter((c) => c.id !== ciljId),
+    }));
   };
 
   const generisiDaneKalendara = () => {
@@ -462,15 +545,16 @@ function App() {
             <form className="goal-form" onSubmit={dodajCilj}>
               <input
                 type="text"
-                placeholder="Novi cilj (npr. Odraditi 10 treninga)"
+                placeholder="Novi cilj (npr. Muški sklekovi)"
                 value={noviCiljNaziv}
                 onChange={(e) => setNoviCiljNaziv(e.target.value)}
               />
               <div className="form-row">
                 <input
                   type="number"
-                  min="1"
-                  placeholder="Broj"
+                  min="0.1"
+                  step="any"
+                  placeholder="Meta (npr. 10)"
                   value={noviCiljBroj}
                   onChange={(e) => setNoviCiljBroj(e.target.value)}
                   className="goal-number-input"
@@ -494,7 +578,7 @@ function App() {
             ) : (
               <div className="goals-list">
                 {stanje.ciljevi.map((cilj) => {
-                  const tren = izracunajTrenutnoZaCilj(cilj);
+                  const tren = typeof cilj.trenutno === 'number' ? cilj.trenutno : 0;
                   const pct = Math.min(
                     100,
                     Math.round((tren / cilj.ciljaniBroj) * 100)
@@ -522,6 +606,43 @@ function App() {
                         />
                       </div>
 
+                      {!ostvareno && (
+                        <div className="goal-daily-controls">
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => uvecaNapredakCilja(cilj.id, 1)}
+                          >
+                            +1 danas
+                          </button>
+
+                          <input
+                            type="number"
+                            min="0.1"
+                            step="any"
+                            placeholder="Koliko danas?"
+                            value={dnevniDodaci[cilj.id] || ''}
+                            onChange={(e) =>
+                              setDnevniDodaci((prev) => ({
+                                ...prev,
+                                [cilj.id]: e.target.value,
+                              }))
+                            }
+                            className="goal-number-input"
+                          />
+
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() =>
+                              uvecaNapredakCilja(cilj.id, dnevniDodaci[cilj.id])
+                            }
+                          >
+                            Dodaj
+                          </button>
+                        </div>
+                      )}
+
                       {ostvareno ? (
                         <button
                           type="button"
@@ -541,6 +662,94 @@ function App() {
                         <p className="goal-locked-hint">
                           🔒 Nagrada prilog se otključava dostizanjem cilja
                         </p>
+                      )}
+
+                      {uredjivanjeCiljId === cilj.id ? (
+                        <div className="goal-edit-box">
+                          <input
+                            type="text"
+                            placeholder="Naziv cilja"
+                            value={uredjeniCilj.naziv}
+                            onChange={(e) =>
+                              setUredjeniCilj((prev) => ({
+                                ...prev,
+                                naziv: e.target.value,
+                              }))
+                            }
+                          />
+                          <div className="form-row">
+                            <input
+                              type="number"
+                              min="0.1"
+                              step="any"
+                              placeholder="Meta"
+                              value={uredjeniCilj.ciljaniBroj}
+                              onChange={(e) =>
+                                setUredjeniCilj((prev) => ({
+                                  ...prev,
+                                  ciljaniBroj: e.target.value,
+                                }))
+                              }
+                              className="goal-number-input"
+                            />
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              placeholder="Trenutno"
+                              value={uredjeniCilj.trenutno}
+                              onChange={(e) =>
+                                setUredjeniCilj((prev) => ({
+                                  ...prev,
+                                  trenutno: e.target.value,
+                                }))
+                              }
+                              className="goal-number-input"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Naziv nagrade"
+                              value={uredjeniCilj.nagradaNaziv}
+                              onChange={(e) =>
+                                setUredjeniCilj((prev) => ({
+                                  ...prev,
+                                  nagradaNaziv: e.target.value,
+                                }))
+                              }
+                            />
+                          </div>
+                          <div className="goal-daily-controls">
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => sacuvajUredjeniCilj(cilj.id)}
+                            >
+                              Sačuvaj izmjene
+                            </button>
+                            <button
+                              type="button"
+                              onClick={otkaziUredjivanjeCilja}
+                            >
+                              Otkaži
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="goal-daily-controls">
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => pokreniUredjivanjeCilja(cilj)}
+                          >
+                            Uredi
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => obrisiCilj(cilj.id)}
+                          >
+                            Obriši cilj
+                          </button>
+                        </div>
                       )}
                     </div>
                   );
